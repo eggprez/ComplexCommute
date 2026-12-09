@@ -79,7 +79,7 @@ private extension Ride {
         let riding = trip.instruction(at: t0 + 1300)
         #expect(riding.kind == .ride)
         #expect(riding.title == "Exit at Station B")
-        #expect(riding.detail == "2 stops · then B")
+        #expect(riding.detail == "Next Midway · 2 stops")
         #expect(riding.deadline == t0 + 1800)
 
         // Off the first train, not yet on the second: a change, with the walk across and how late it is running.

@@ -573,6 +573,73 @@ extension ActiveTrip.ReplanRequest: Equatable {
     }
 }
 
+@Suite struct TapToBoardTests {
+    private func choices(_ boards: [TimeInterval], route: String = "A") -> [BoardingChoice] {
+        boards.map { BoardingChoice(ride: ride(route, board: $0, alight: $0 + 1200), segment: 1, rideIndex: 0, leavesPlan: false) }
+    }
+
+    @Test func theNextThreeVehiclesAreListedOnTheWayToTheStation() throws {
+        var trip = try #require(ActiveTrip(template: template, itinerary: itinerary()))
+        trip.update(location: Coordinate(latitude: 40.71, longitude: -74.08), now: t0 + 400)
+        let slot = try #require(trip.nextBoarding(at: t0 + 400))
+        #expect(slot.segment == 1)
+        #expect(!slot.isAboard)
+        // The one that leaves before the drive gets there isn't one of them; nor is a fourth.
+        let glance = try #require(trip.boardingGlance(choices([600, 900, 1200, 1500, 1800]), for: slot, at: t0 + 400))
+        #expect(glance.options.map(\.departs) == [t0 + 900, t0 + 1200, t0 + 1500])
+        #expect(glance.station == "Station A")
+    }
+
+    @Test func aVehicleTappedAheadOfTimeIsHeldAndBoardedWhenItLeaves() throws {
+        var trip = try #require(ActiveTrip(template: template, itinerary: itinerary()))
+        trip.update(location: Coordinate(latitude: 40.71, longitude: -74.08), now: t0 + 400)
+        let all = choices([900, 1200, 1500])
+        trip.pick(all[2], now: t0 + 400)
+        #expect(trip.picked?.id == all[2].id)
+        #expect(!trip.hasBoarded)
+        let slot = try #require(trip.nextBoarding(at: t0 + 400))
+        #expect(trip.boardingGlance(all, for: slot, at: t0 + 400)?.options.map(\.isPicked) == [false, false, true])
+
+        // The planned one's time passing doesn't put the rider on it: they said which they're taking.
+        trip.update(location: stationA.coordinate, now: t0 + 950)
+        trip.update(location: nil, now: t0 + 1510)
+        #expect(trip.hasBoarded)
+        #expect(trip.boardedBy == .rider)
+        #expect(trip.currentRide(at: t0 + 1510)?.board == t0 + 1500)
+        #expect(trip.picked == nil)
+        // Settled, and nothing to change to: no more buttons.
+        #expect(trip.nextBoarding(at: t0 + 1510) == nil)
+    }
+
+    @Test func tappingTheOneLeavingNowBoardsItAtOnceAndTappingAHeldOneAgainLetsGo() throws {
+        var trip = try #require(ActiveTrip(template: template, itinerary: itinerary()))
+        trip.update(location: stationA.coordinate, now: t0 + 800)
+        let all = choices([900, 1200, 1500])
+        trip.pick(all[1], now: t0 + 800)
+        trip.pick(all[1], now: t0 + 810)
+        #expect(trip.picked == nil)
+        trip.pick(all[0], now: t0 + 850)
+        #expect(trip.hasBoarded)
+        #expect(trip.boardedBy == .rider)
+        #expect(trip.currentRide(at: t0 + 850)?.board == t0 + 900)
+    }
+
+    @Test func putAboardByTheClockTheRiderCanStillSayWhichOne() throws {
+        var trip = try #require(ActiveTrip(template: template, itinerary: itinerary()))
+        trip.update(location: stationA.coordinate, now: t0 + 800)
+        trip.update(location: nil, now: t0 + 940)
+        #expect(trip.boardedBy == .schedule)
+        let slot = try #require(trip.nextBoarding(at: t0 + 1250))
+        #expect(slot.isAboard)
+        // The one just gone is still listed: it may be the one they're on.
+        let all = choices([900, 1200, 1500])
+        #expect(trip.boardingGlance(all, for: slot, at: t0 + 1250)?.options.count == 3)
+        trip.pick(all[1], now: t0 + 1250)
+        #expect(trip.boardedBy == .rider)
+        #expect(trip.currentRide(at: t0 + 1250)?.board == t0 + 1200)
+    }
+}
+
 private extension Coordinate {
     func offset(northMeters: Double) -> Coordinate {
         Coordinate(latitude: latitude + northMeters / 111_320, longitude: longitude)

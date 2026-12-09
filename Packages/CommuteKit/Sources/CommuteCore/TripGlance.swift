@@ -143,6 +143,73 @@ public struct DecisionGlance: Codable, Hashable, Sendable {
     }
 }
 
+/// A boarding the rider is at or coming up on, and what the trip planned to catch there.
+public struct BoardingSlot: Hashable, Sendable {
+    public var segment: Int
+    public var rideIndex: Int
+    public var planned: Ride
+    /// The first vehicle of each other line open at this boarding.
+    public var alternatives: [Ride]
+    /// Vehicles leaving before this aren't worth listing.
+    public var catchableFrom: Date
+    /// The rider is already shown aboard, by the clock or a guess: the question is which one they are on.
+    public var isAboard: Bool
+}
+
+/// One vehicle the rider could get on at a boarding, and where in the trip that boarding is.
+public struct BoardingChoice: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var ride: Ride
+    public var segment: Int
+    public var rideIndex: Int
+    /// It lets off somewhere other than the plan's vehicle does, so the rest of the trip is planned again from there.
+    public var leavesPlan: Bool
+
+    public init(ride: Ride, segment: Int, rideIndex: Int, leavesPlan: Bool) {
+        self.id = ride.trip.map { "\($0.feedID)|\($0.tripID)|\($0.serviceDate)" } ?? "\(ride.routeName)|\(Int(ride.scheduledBoard.timeIntervalSinceReferenceDate))"
+        self.ride = ride
+        self.segment = segment
+        self.rideIndex = rideIndex
+        self.leavesPlan = leavesPlan
+    }
+}
+
+/// The next three vehicles going the rider's way from the boarding at hand, each a button: tap the one you get on.
+public struct BoardingGlance: Codable, Hashable, Sendable {
+    public struct Option: Codable, Hashable, Identifiable, Sendable {
+        public var id: String
+        public var route: RouteLabel
+        public var headsign: String?
+        public var departs: Date
+        public var isRealtime: Bool
+        /// Tapped ahead of time as the one the rider means to get on.
+        public var isPicked: Bool
+
+        public init(id: String, route: RouteLabel, headsign: String? = nil, departs: Date, isRealtime: Bool = false, isPicked: Bool = false) {
+            self.id = id
+            self.route = route
+            self.headsign = headsign
+            self.departs = departs
+            self.isRealtime = isRealtime
+            self.isPicked = isPicked
+        }
+    }
+
+    /// Where they leave from: "Canal St".
+    public var station: String
+    /// Soonest first.
+    public var options: [Option]
+    public var isAboard: Bool
+    public var vehicle: VehicleKind?
+
+    public init(station: String, options: [Option], isAboard: Bool = false, vehicle: VehicleKind? = nil) {
+        self.station = station
+        self.options = options
+        self.isAboard = isAboard
+        self.vehicle = vehicle
+    }
+}
+
 /// A trip in progress boiled down to what fits on a Lock Screen or a wrist: how it stands against
 /// the time to be there, and the next thing to do.
 public struct TripGlance: Codable, Hashable, Sendable {
@@ -161,9 +228,14 @@ public struct TripGlance: Codable, Hashable, Sendable {
     public var vehicle: VehicleKind?
     /// The ways onward from the next boarding, while which to take is still the rider's to pick.
     public var decision: DecisionGlance?
+    /// The next vehicles from the boarding at hand, to tap the one boarded. Like `connections`, looked up by
+    /// the app and filled in; where there are any, they stand in for both the connections and the decision.
+    public var boarding: BoardingGlance?
 
     public init(destination: String, instruction: TripInstruction, arrival: Date, arriveBy: Date? = nil, isFinished: Bool = false,
-                connections: ConnectionBoard? = nil, actions: [TripAction] = [], vehicle: VehicleKind? = nil, decision: DecisionGlance? = nil) {
+                connections: ConnectionBoard? = nil, actions: [TripAction] = [], vehicle: VehicleKind? = nil, decision: DecisionGlance? = nil,
+                boarding: BoardingGlance? = nil) {
+        self.boarding = boarding
         self.actions = actions
         self.vehicle = vehicle
         self.decision = decision
@@ -262,9 +334,12 @@ extension ActiveTrip {
         }
 
         if hasBoarded, now >= ride.board {
-            let left = ride.stops.isEmpty ? nil : ride.stops.dropFirst().count { $0.time > now }
+            let ahead = ride.stops.dropFirst().filter { $0.time > now }
+            let left = ride.stops.isEmpty ? nil : ahead.count
             let stops = left.flatMap { $0 > 0 ? "\($0) \($0 == 1 ? "stop" : "stops")" : nil }
-            let detail = [stops, step(after: ride, in: leg)].compactMap(\.self).joined(separator: " · ")
+            // Where the vehicle is, by the stop it comes to next; the one to get off at is already in the title.
+            let next = ahead.count > 1 ? ahead.first.map { "Next \($0.station.name)" } : nil
+            let detail = [next, stops, next == nil ? step(after: ride, in: leg) : nil].compactMap(\.self).joined(separator: " · ")
             return TripInstruction(kind: .ride, mode: .transit, title: "Exit at \(ride.alightStopName)",
                                    detail: detail.isEmpty ? nil : detail, route: ride.label, deadline: ride.alight)
         }

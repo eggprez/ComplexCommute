@@ -57,6 +57,7 @@ final class AppServices {
         stations.onCrossing = { [planner] id, entered, date in planner.crossed(id, entered: entered, at: date) }
         TripActionRouter.handler = { [planner] in planner.perform($0) }
         TripActionRouter.branchHandler = { [planner] in planner.choose($0) }
+        TripActionRouter.boardHandler = { [planner] in await planner.pick($0) }
         notifier.onTrainAnswer = { [planner] in planner.answerTrainQuestion($0) }
         // Before the trip is picked back up: a geofence crossing may be why the app was launched at all.
         stations.start()
@@ -87,7 +88,13 @@ final class AppServices {
 
         var glance = trip?.glance(at: now)
         let state = trip.map { StoredTrip(glance: glance ?? $0.glance(at: now), legs: $0.legs) }
-        glance?.connections = connections(for: trip, at: now)
+        if let boarding = planner.boardingGlance(at: now) {
+            // The next three vehicles, each a button, say what the departures and the choice of lines would.
+            glance?.boarding = boarding
+            glance?.decision = nil
+        } else {
+            glance?.connections = connections(for: trip, at: now)
+        }
         liveActivity.show(glance, force: force)
         let isUnderway = trip.map { !$0.isFinished } ?? false
         location.keepRunningInBackground(isUnderway, renew: force)

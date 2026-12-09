@@ -274,6 +274,51 @@ final class TripPlannerModel {
         Task { await refreshActiveTrip() }
     }
 
+    // MARK: Tap the one you board
+
+    /// Vehicles going the rider's way from the boarding at hand, as last looked up.
+    private(set) var boardingChoices: [BoardingChoice] = []
+    /// How far past the first catchable vehicle the list looks: plenty for three of anything that runs.
+    static let boardingHorizon: TimeInterval = 45 * 60
+
+    /// The next three of them as buttons, for the Live Activity and the trip screen.
+    func boardingGlance(at now: Date) -> BoardingGlance? {
+        guard let trip = active, let slot = trip.nextBoarding(at: now) else { return nil }
+        return trip.boardingGlance(boardingChoices, for: slot, at: now)
+    }
+
+    /// Looks up what leaves the boarding at hand: every vehicle that gets to where the planned one lets off, and
+    /// the vehicles of the other lines still open there.
+    private func refreshBoardingChoices() async {
+        guard let trains, let slot = active?.nextBoarding(at: .now) else {
+            if !boardingChoices.isEmpty { boardingChoices = [] }
+            return
+        }
+        let exit = slot.planned.stops.last?.station
+        var found: [BoardingChoice] = []
+        for (offset, like) in ([slot.planned] + slot.alternatives).enumerated() {
+            for ride in await trains.trains(like: like, around: slot.catchableFrom, before: 60, after: Self.boardingHorizon) {
+                let choice = BoardingChoice(ride: ride, segment: slot.segment, rideIndex: slot.rideIndex,
+                                            leavesPlan: offset > 0 && ride.stops.last?.station != exit)
+                if !found.contains(where: { $0.id == choice.id }) { found.append(choice) }
+            }
+        }
+        guard !Task.isCancelled, active?.nextBoarding(at: .now)?.segment == slot.segment else { return }
+        boardingChoices = found
+        // Also tells everything that shows the trip: the list is part of what they show.
+        active?.refreshPick(from: found)
+    }
+
+    /// The rider tapped one of them, in the app or on the Live Activity: that is the vehicle they are getting on.
+    func pick(_ id: String) async {
+        // Launched by the tap itself, the app has nothing looked up yet.
+        if !boardingChoices.contains(where: { $0.id == id }) { await refreshBoardingChoices() }
+        guard let choice = boardingChoices.first(where: { $0.id == id }) else { return }
+        active?.pick(choice)
+        storeRecords()
+        await refreshActiveTrip()
+    }
+
     /// The ride the rider could be on or about to be on, and the trains going its way around now, for them to pick from.
     func trainChoices() async -> (segment: Int, rideIndex: Int, planned: Ride, trains: [Ride])? {
         guard let trip = active, let trains else { return nil }
@@ -402,6 +447,7 @@ final class TripPlannerModel {
         storeRecords()
         if trainCheck == nil { await checkTrain() }
         await refreshBoardedRide()
+        await refreshBoardingChoices()
         guard let request = active?.replanRequest(location: location.coordinate, now: .now) else { return }
         // Aboard with a change to come: is staying on past the stop to get off at any better?
         let stayOn = request.keptRides.isEmpty ? nil : active?.stayOnRequest(now: .now)
@@ -416,6 +462,8 @@ final class TripPlannerModel {
         }
         guard !Task.isCancelled, let planned else { return }
         active?.apply(planned, for: request, stayingOn: staying)
+        // The plan may now board somewhere else, or on another line.
+        await refreshBoardingChoices()
         announceNotice()
         lastUpdated = .now
     }

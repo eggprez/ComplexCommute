@@ -111,6 +111,8 @@ public struct ActiveTrip: Codable, Sendable {
     private var isOffPlan: Bool?
     /// The other way the rider could have gone when the clock alone put them on the vehicle they are shown on.
     private var passedBranch: TripBranch?
+    /// The vehicle the rider tapped as the one they are getting on, before it has left. Boarded when it does.
+    public private(set) var picked: BoardingChoice?
 
     private struct Sensing: Codable {
         /// Inside the geofence around the platform the next train leaves from.
@@ -231,10 +233,12 @@ public struct ActiveTrip: Codable, Sendable {
            leg.departure.timeIntervalSince(now) <= Self.departureWindow {
             isUnderway = true
         }
+        boardPicked(now: now)
         // Catching up after a long silence can take more than one step: off one ride and, by the clock, onto the next.
         for _ in 0..<4 {
             let before = (currentLeg?.option.rides.count, hasBoarded)
             followRide(with: fix, now: now)
+            boardPicked(now: now)
             assumeBoarding(with: fix, now: now)
             if (currentLeg?.option.rides.count, hasBoarded) == before { break }
         }
@@ -333,6 +337,7 @@ public struct ActiveTrip: Codable, Sendable {
         hasChosenBranch = nil
         openBranches = nil
         passedBranch = nil
+        picked = nil
     }
 
     public mutating func dismissNotice() {
@@ -859,6 +864,7 @@ public struct ActiveTrip: Codable, Sendable {
         let wasBoarded = hasBoarded
         hasBoarded = true
         boardedBy = evidence
+        if isNewBoarding || evidence == .rider { picked = nil }
         trainQuestion = nil
         isAwaitingReplan = false
         if !wasBoarded, !isCatchingUp { recordBoarding(now: now) }
@@ -868,6 +874,110 @@ public struct ActiveTrip: Codable, Sendable {
             hasChosenBranch = nil
             openBranches = nil
             if leavingPlan { finishedRide = nil } else { recordChange(now: now) }
+        }
+    }
+
+    // MARK: Tap the one you board
+
+    /// How long before a vehicle leaves a tap on it means "I'm on it" rather than "that's the one I'll take".
+    public static let boardingNow: TimeInterval = 90
+    /// A vehicle that left this long ago can still be the one the rider is on and hasn't said so yet.
+    public static let boardingGrace: TimeInterval = 6 * 60
+    /// How far ahead of reaching a stop by road or on foot its next vehicles are worth listing.
+    public static let boardingLookahead: TimeInterval = 45 * 60
+
+    /// The boarding the rider is at or coming up on, for looking up what leaves there going their way.
+    /// Nil once they have said which vehicle they are on, until the change after it is close.
+    public func nextBoarding(at now: Date) -> BoardingSlot? {
+        guard let leg = currentLeg else { return nil }
+        if leg.mode == .transit {
+            guard let ride = leg.option.rides.first else { return nil }
+            if hasBoarded, boardedBy == .rider || boardedBy == .location {
+                // Settled. What matters next is the change, once it is near.
+                guard let change = upcomingChange(at: now), now >= ride.board else { return nil }
+                if leg.option.rides.count > 1 {
+                    return BoardingSlot(segment: currentSegment, rideIndex: 1, planned: change.planned, alternatives: alternatives(segment: currentSegment, rideIndex: 1),
+                                        catchableFrom: change.catchableFrom, isAboard: false)
+                }
+                guard let segment = legs.indices.dropFirst(currentSegment + 1).first(where: { legs[$0].mode == .transit }) else { return nil }
+                return BoardingSlot(segment: segment, rideIndex: 0, planned: change.planned, alternatives: alternatives(segment: segment, rideIndex: 0),
+                                    catchableFrom: change.catchableFrom, isAboard: false)
+            }
+            // Waiting, or put aboard by the clock or a guess: which one is still the rider's to say.
+            let isAboard = hasBoarded && now >= ride.board
+            return BoardingSlot(segment: currentSegment, rideIndex: 0, planned: ride, alternatives: alternatives(segment: currentSegment, rideIndex: 0),
+                                catchableFrom: isAboard ? now.addingTimeInterval(-Self.boardingGrace) : now.addingTimeInterval(-60), isAboard: isAboard)
+        }
+        guard let connection, leg.arrival.timeIntervalSince(now) <= Self.boardingLookahead else { return nil }
+        // Already under way and due in: the rider may be on the platform before the app sees it.
+        let reached = max(now, leg.arrival).addingTimeInterval(connection.ride.walkBefore)
+        return BoardingSlot(segment: currentSegment + 1, rideIndex: 0, planned: connection.ride,
+                            alternatives: alternatives(segment: currentSegment + 1, rideIndex: 0),
+                            catchableFrom: min(reached, connection.ride.board).addingTimeInterval(-60), isAboard: false)
+    }
+
+    /// The other lines open at that boarding: their vehicles go the rider's way as much as the planned one's do.
+    private func alternatives(segment: Int, rideIndex: Int) -> [Ride] {
+        branches.filter { $0.segment == segment && $0.rideIndex == rideIndex }.map(\.ride)
+    }
+
+    /// The next vehicles from the boarding, soonest first, as buttons: at most three, the picked one among them.
+    public func boardingGlance(_ choices: [BoardingChoice], for slot: BoardingSlot, at now: Date) -> BoardingGlance? {
+        let open = choices.filter { $0.segment == slot.segment && $0.ride.board >= slot.catchableFrom }.sorted { $0.ride.board < $1.ride.board }
+        var shown = Array(open.prefix(3))
+        if let picked, picked.segment == slot.segment, !shown.contains(where: { $0.id == picked.id }), !shown.isEmpty {
+            shown[shown.count - 1] = picked
+            shown.sort { $0.ride.board < $1.ride.board }
+        }
+        guard !shown.isEmpty else { return nil }
+        return BoardingGlance(station: slot.planned.boardStopName, options: shown.map { choice in
+            BoardingGlance.Option(id: choice.id, route: choice.ride.label, headsign: choice.ride.headsign, departs: choice.ride.board,
+                                  isRealtime: choice.ride.isRealtime, isPicked: choice.id == picked?.id)
+        }, isAboard: slot.isAboard, vehicle: slot.planned.vehicle)
+    }
+
+    /// The rider tapped a vehicle. One that is leaving or has left is the one they are on, from now. One still
+    /// to come is the one they mean to get on: it is held, and boarded when it leaves. Tapping it again lets go of it.
+    public mutating func pick(_ choice: BoardingChoice, now: Date = .now) {
+        guard choice.segment >= currentSegment, choice.segment < legs.count else { return }
+        if now >= choice.ride.board.addingTimeInterval(-Self.boardingNow), canBoardNow(choice) {
+            picked = nil
+            board(choice, now: now)
+        } else {
+            picked = picked?.id == choice.id ? nil : choice
+        }
+    }
+
+    /// Fresh times for the vehicle picked, so it is boarded when it really leaves.
+    public mutating func refreshPick(from choices: [BoardingChoice]) {
+        guard let held = picked, let fresh = choices.first(where: { $0.id == held.id }) else { return }
+        picked = fresh
+    }
+
+    /// Still aboard the vehicle before it: getting on the next has to wait for getting off this one.
+    private func canBoardNow(_ choice: BoardingChoice) -> Bool {
+        !(choice.segment == currentSegment && choice.rideIndex > 0 && hasBoarded) && !(choice.segment > currentSegment && currentLeg?.mode == .transit)
+    }
+
+    private mutating func board(_ choice: BoardingChoice, now: Date) {
+        // Rides got off are dropped from the leg as they end, so whatever is boarded next is its first.
+        board(choice.ride, segment: choice.segment, rideIndex: 0, evidence: .rider, leavingPlan: choice.leavesPlan, now: now)
+    }
+
+    /// The vehicle the rider said they would get on has left: they are on it.
+    private mutating func boardPicked(now: Date) {
+        guard let held = picked else { return }
+        guard held.segment >= currentSegment, held.segment < legs.count else {
+            picked = nil
+            return
+        }
+        guard now >= held.ride.board else { return }
+        if canBoardNow(held) {
+            picked = nil
+            board(held, now: now)
+        } else if now >= held.ride.board.addingTimeInterval(Self.boardingGrace) {
+            // It went while they were still on the vehicle before it.
+            picked = nil
         }
     }
 
