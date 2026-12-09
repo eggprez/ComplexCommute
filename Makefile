@@ -1,6 +1,6 @@
 # ~/Documents is iCloud-synced, which adds xattrs that break codesign; keep build products elsewhere.
 BUILD_DIR ?= $(HOME)/Library/Caches/ComplexCommute-build
-SIMULATOR ?= iPhone 17 Pro
+SIMULATOR ?= iPhone 18 Pro
 
 .PHONY: project test build
 

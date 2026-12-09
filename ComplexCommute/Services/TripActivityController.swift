@@ -12,8 +12,9 @@ final class TripActivityController {
     private var hasEnded = false
     private let glances: AsyncStream<TripGlance?>.Continuation
 
-    /// With nothing new to say, the activity is still told so this often, or it would mark itself stale.
-    nonisolated static let keepAlive: TimeInterval = 2 * 60
+    /// With nothing new to say, the activity is still told so every minute: the vehicles listed on it are only
+    /// as good as the last time they were looked up.
+    nonisolated static let keepAlive: TimeInterval = 60
     /// How long without a word from the app before the activity admits it may be out of date.
     nonisolated static let staleAfter: TimeInterval = 5 * 60
     /// A finished trip's verdict stays on the Lock Screen this long.

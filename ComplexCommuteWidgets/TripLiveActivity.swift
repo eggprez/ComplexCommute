@@ -37,13 +37,17 @@ struct TripLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     // A choice of ways onward comes first; otherwise the manual buttons, and when they're up, the
                     // departures make way for them.
-                    let decision = glance.isFinished ? nil : glance.decision
-                    let showsActions = decision == nil && !glance.actions.isEmpty && !glance.isFinished
+                    let boarding = glance.isFinished ? nil : glance.boarding
+                    let decision = glance.isFinished || boarding != nil ? nil : glance.decision
+                    let showsActions = decision == nil && boarding == nil && !glance.actions.isEmpty && !glance.isFinished
                     VStack(alignment: .leading, spacing: 8) {
                         if let progress = glance.progress {
-                            ArriveByTrack(progress: progress, height: decision == nil ? 10 : 6, labels: .none)
+                            ArriveByTrack(progress: progress, height: decision == nil && boarding == nil ? 10 : 6, labels: .none)
                         }
-                        if let decision {
+                        if let boarding {
+                            BoardingHeaderRow(boarding: boarding, instruction: glance.instruction)
+                            BoardingButtons(boarding: boarding)
+                        } else if let decision {
                             if decision.isAssumed { AssumedRow() } else { CompactInstructionRow(instruction: glance.instruction) }
                             BranchButtons(decision: decision)
                         } else {
@@ -109,10 +113,14 @@ private struct TripActivityView: View {
     /// alike. Four rows fit: the standing, the bar, the step, and the departures as one line of times.
     /// With a choice of ways onward, the two of them are buttons here: the bar slims down, the step goes onto
     /// one line and the departures (which the buttons say better) make way, so it all still fits.
+    /// The next three vehicles from the boarding at hand take the same room, and come before either: tap the one
+    /// you get on.
     /// The other manual buttons are the Dynamic Island's; there's no room for them here.
     private var lockScreen: some View {
-        let decision = glance.isFinished ? nil : glance.decision
-        return VStack(alignment: .leading, spacing: decision == nil ? 8 : 6) {
+        let boarding = glance.isFinished ? nil : glance.boarding
+        let decision = glance.isFinished || boarding != nil ? nil : glance.decision
+        let isCompact = decision != nil || boarding != nil
+        return VStack(alignment: .leading, spacing: isCompact ? 6 : 8) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     StandingLabel(glance: glance)
@@ -134,10 +142,13 @@ private struct TripActivityView: View {
                     .lineLimit(1)
                 }
                 if let progress = glance.progress {
-                    ArriveByTrack(progress: progress, height: decision == nil ? 10 : 6, labels: .none)
+                    ArriveByTrack(progress: progress, height: isCompact ? 6 : 10, labels: .none)
                 }
             }
-            if let decision {
+            if let boarding {
+                BoardingHeaderRow(boarding: boarding, instruction: glance.instruction)
+                BoardingButtons(boarding: boarding)
+            } else if let decision {
                 if decision.isAssumed { AssumedRow() } else { CompactInstructionRow(instruction: glance.instruction) }
                 BranchButtons(decision: decision)
             } else {
@@ -150,7 +161,7 @@ private struct TripActivityView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, decision == nil ? 12 : 10)
+        .padding(.vertical, isCompact ? 10 : 12)
         .opacity(isStale && !glance.isFinished ? 0.6 : 1)
     }
 }
@@ -310,9 +321,96 @@ private struct BranchButtons: View {
     }
 }
 
+/// What the three buttons under it are for. Aboard a vehicle with a change coming, the stop to get off at
+/// stays; otherwise the step's place, and the ask.
+private struct BoardingHeaderRow: View {
+    let boarding: BoardingGlance
+    let instruction: TripInstruction
+
+    var body: some View {
+        if boarding.isAboard {
+            Label("Which \((boarding.vehicle ?? .train).title.lowercased()) are you on?", systemImage: "hand.tap")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        } else if instruction.kind == .ride {
+            CompactInstructionRow(instruction: instruction)
+        } else {
+            HStack(spacing: 6) {
+                InstructionIcon(instruction: instruction, size: 18)
+                Text(instruction.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .accessibilityLabel(instruction.spokenTitle)
+                    .layoutPriority(1)
+                Spacer(minLength: 4)
+                Text("Tap the one you board")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+        }
+    }
+}
+
+/// The next three vehicles going the rider's way, soonest first, each a button: the line, how long until it
+/// leaves (counting down by itself between the app's updates) and when. Tapping one says it is the one boarded.
+private struct BoardingButtons: View {
+    let boarding: BoardingGlance
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(boarding.options) { option in
+                Button(intent: BoardVehicleIntent(option.id)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            RouteLabelBadge(route: option.route, height: 17)
+                            Spacer(minLength: 0)
+                            if option.isPicked {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.caption)
+                            } else if option.isRealtime {
+                                Image(systemName: "dot.radiowaves.up.forward")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Countdown(to: option.departs, countsSeconds: false).text
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                        Text(option.departs.clockTime)
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(option.isPicked ? 0.3 : 0.12), in: .rect(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(option.isPicked ? "Getting on" : "I'm getting on") the \(option.departs.clockTime) \(option.route.name)\(option.headsign.map { " toward \($0)" } ?? "") from \(boarding.station)\(option.isRealtime ? ", live" : "")")
+            }
+        }
+    }
+}
+
 #Preview("Lock Screen", as: .content, using: TripActivityAttributes(destination: "Office")) {
     TripLiveActivity()
 } contentStates: {
+    TripGlance(destination: "Office",
+               instruction: TripInstruction(kind: .board, mode: .transit, title: "Board at Canal St",
+                                            route: RouteLabel(name: "Q", colorHex: "FCCC0A", textColorHex: "000000"), deadline: .now + 190),
+               arrival: .now + 1_800, arriveBy: .now + 2_040,
+               boarding: BoardingGlance(station: "Canal St", options: [
+                   .init(id: "n1", route: RouteLabel(name: "N", colorHex: "FCCC0A", textColorHex: "000000"), departs: .now + 130, isRealtime: true),
+                   .init(id: "q1", route: RouteLabel(name: "Q", colorHex: "FCCC0A", textColorHex: "000000"), departs: .now + 310, isRealtime: true, isPicked: true),
+                   .init(id: "q2", route: RouteLabel(name: "Q", colorHex: "FCCC0A", textColorHex: "000000"), departs: .now + 790),
+               ]))
     TripGlance(destination: "205 Third Ave",
                instruction: TripInstruction(kind: .travel, mode: .walk, title: "Walk to LaGuardia Terminal B", deadline: .now + 240),
                arrival: .now + 3_000, arriveBy: .now + 3_000,

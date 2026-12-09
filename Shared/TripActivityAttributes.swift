@@ -55,9 +55,32 @@ struct ChooseBranchIntent: LiveActivityIntent {
     }
 }
 
+/// A Live Activity button for one of the next vehicles from the boarding at hand: the rider is getting on this one.
+struct BoardVehicleIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Board Vehicle"
+    static let isDiscoverable = false
+
+    @Parameter(title: "Vehicle")
+    var vehicle: String
+
+    init() {}
+
+    init(_ vehicle: String) {
+        self.vehicle = vehicle
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        // Waited for, so the Lock Screen already shows the answer by the time the tap is done with.
+        await TripActionRouter.boardHandler?(vehicle)
+        return .result()
+    }
+}
+
 /// Where Live Activity buttons go. Set by the app; the widget extension only draws the buttons.
 @MainActor
 enum TripActionRouter {
     static var handler: ((TripAction) -> Void)?
     static var branchHandler: ((String) -> Void)?
+    static var boardHandler: ((String) async -> Void)?
 }
